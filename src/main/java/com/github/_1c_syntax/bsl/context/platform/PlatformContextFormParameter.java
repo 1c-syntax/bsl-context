@@ -14,7 +14,7 @@ import java.util.Map;
  * <p>
  * Сырые имена типов из блока «Тип:» страницы параметра хранятся в
  * {@link #rawTypes} и резолвятся в {@link Context}-объекты через
- * {@link #processRawTypes(Map)} один раз в конструкторе
+ * {@link #bindRawTypes(TypeBindingIndex)} один раз в конструкторе
  * {@link PlatformContextProvider}.
  */
 @Builder
@@ -30,7 +30,7 @@ public class PlatformContextFormParameter implements ContextFormParameter {
     @Builder.Default
     private final List<String> recommendedReplacements = List.of();
     @Builder.Default
-    private final List<String> rawTypes = List.of();
+    private List<String> rawTypes = List.of();
     @Builder.Default
     private final List<String> seeAlso = List.of();
     private final List<Context> types = new ArrayList<>();
@@ -80,18 +80,12 @@ public class PlatformContextFormParameter implements ContextFormParameter {
         return name.toString();
     }
 
-    /**
-     * Резолвит сырые имена типов через переданный индекс. Неизвестные имена
-     * игнорируются. Сигнатура совпадает с {@code processRawTypes} у прочих
-     * {@code Platform*}-классов — вызывается единообразно в
-     * {@link PlatformContextProvider}.
-     */
+    /** Адаптер привязки имён типов через переданную карту. */
     protected void processRawTypes(Map<String, Context> typeIndex) {
-        for (var raw : rawTypes) {
-            var resolved = typeIndex.get(raw);
-            if (resolved != null) {
-                types.add(resolved);
-            }
-        }
+        rawTypes = TypeBindingIndex.bind(rawTypes, types, typeIndex);
+    }
+
+    void bindRawTypes(TypeBindingIndex typeIndex) {
+        rawTypes = typeIndex.bind(rawTypes, types);
     }
 }

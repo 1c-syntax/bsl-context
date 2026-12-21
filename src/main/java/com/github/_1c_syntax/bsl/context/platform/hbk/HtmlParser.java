@@ -4,6 +4,7 @@ import com.github._1c_syntax.bsl.context.api.Context;
 import com.github._1c_syntax.bsl.context.api.ContextCollection;
 import com.github._1c_syntax.bsl.context.api.ContextEnum;
 import com.github._1c_syntax.bsl.context.platform.BilingualMerger;
+import com.github._1c_syntax.bsl.context.platform.internal.LinkedTypeNames;
 import com.github._1c_syntax.bsl.context.platform.primitive.AnyRefType;
 import com.github.eightm.lib.DoubleLanguageString;
 import com.github.eightm.lib.Page;
@@ -22,12 +23,16 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class HtmlParser {
 
   private final PageSource pageSource;
+
+  // Общий пул строк путей на время параллельного обхода одного HBK.
+  private final Map<String, String> typePagePaths = new ConcurrentHashMap<>();
 
   /**
    * Индекс {@code нормализованный htmlPath → двуязычный заголовок страницы}.
@@ -345,27 +350,8 @@ public class HtmlParser {
     "[,;:()]|(?<![\\p{L}\\d])(?:или|or)(?![\\p{L}\\d])",
     Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
-  /**
-   * Дописывает текст вне ссылки к текущему имени типа: на каждом
-   * разделителе ({@link #TYPE_SEPARATOR}) накопленное имя сбрасывается
-   * в {@code returnValues}.
-   */
-  private static void appendTypeText(String text, StringBuilder typeName, List<String> returnValues) {
-    var parts = TYPE_SEPARATOR.split(text, -1);
-    typeName.append(parts[0]);
-    for (int i = 1; i < parts.length; i++) {
-      flushTypeName(typeName, returnValues);
-      typeName.append(parts[i]);
-    }
-  }
-
-  /**
-   * Добавляет накопленное имя типа в {@code types}, сняв пробелы,
-   * хвостовые точки и канонизировав текстовые формулировки {@link AnyRefType},
-   * и очищает {@code typeName}.
-   */
-  private static void flushTypeName(StringBuilder typeName, List<String> types) {
-    var trimmed = typeName.toString().trim();
+  private static String normalizeTypeName(String value) {
+    var trimmed = value.trim();
     // Снимаем хвостовую точку (HBK обычно ставит её в конце последнего типа).
     // qualifiedName типа НИКОГДА не заканчивается на '.' — даже у generic'ов
     // имя выглядит как "СправочникСсылка.<Имя справочника>" (заканчивается
@@ -374,10 +360,7 @@ public class HtmlParser {
     while (!trimmed.isEmpty() && trimmed.charAt(trimmed.length() - 1) == '.') {
       trimmed = trimmed.substring(0, trimmed.length() - 1).trim();
     }
-    if (!trimmed.isEmpty()) {
-      types.add(canonicalizeTypeName(trimmed));
-    }
-    typeName.setLength(0);
+    return trimmed;
   }
 
   /**
@@ -387,26 +370,48 @@ public class HtmlParser {
    * отслеживает конец строки типов по {@code <br>} (в том числе вложенному в обёртку)
    * и режет текст вне ссылок по {@link #TYPE_SEPARATOR}.
    */
-  private static final class TypeLine {
+  private final class TypeLine {
     private final StringBuilder name = new StringBuilder();
+    private final boolean trackPaths;
+    private List<String> types;
     private List<Node> trailingNodes;
     private boolean afterLink;
+    private String linkedName;
+    private String pagePath;
 
-    void startAtTypeMarker(String text, List<String> types) {
+    TypeLine(List<String> types) {
+      this(types, true);
+    }
+
+    TypeLine(List<String> types, boolean trackPaths) {
+      this.types = types;
+      this.trackPaths = trackPaths;
+    }
+
+    void startAtTypeMarker(String text) {
       int marker = indexOfTypeMarker(text);
-      start(text, marker + typeMarkerLength(text, marker), types);
+      start(text, marker + typeMarkerLength(text, marker));
     }
 
-    void startAtParameterTypeMarker(String text, List<String> types) {
+    void startAtParameterTypeMarker(String text) {
       int marker = indexOfParameterTypeMarker(text);
-      start(text, marker + parameterTypeMarkerLength(text, marker), types);
+      start(text, marker + parameterTypeMarkerLength(text, marker));
     }
 
-    private void start(String text, int tailStart, List<String> types) {
-      finish(types);
+    private void start(String text, int tailStart) {
+      finish();
       trailingNodes = null;
       if (tailStart >= 0 && tailStart < text.length()) {
-        appendTypeText(text.substring(tailStart), name, types);
+        appendText(text.substring(tailStart));
+      }
+    }
+
+    private void appendText(String text) {
+      var parts = TYPE_SEPARATOR.split(text, -1);
+      name.append(parts[0]);
+      for (int i = 1; i < parts.length; i++) {
+        flush();
+        name.append(parts[i]);
       }
     }
 
@@ -418,10 +423,10 @@ public class HtmlParser {
      *         вложенного {@code <br>}, сохраняются для последующего извлечения через
      *         {@link #takeTrailingNodes()}
      */
-    boolean append(Node node, List<String> types) {
+    boolean append(Node node) {
       if (node instanceof Element element) {
         if ("br".equalsIgnoreCase(element.tagName())) {
-          finish(types);
+          finish();
           return true;
         }
         if (!"a".equalsIgnoreCase(element.tagName())) {
@@ -429,19 +434,25 @@ public class HtmlParser {
           for (Node child : element.childNodes()) {
             if (ended) {
               addTrailingNode(child);
-            } else if (append(child, types)) {
+            } else if (append(child)) {
               ended = true;
             }
           }
           return ended;
         }
         if (afterLink) {
-          flushTypeName(name, types);
+          flush();
         }
-        name.append(element.text());
+        var linkText = element.text();
+        name.append(linkText);
+        if (trackPaths) {
+          // Вторая ссылка в том же имени делает обе ссылки частями имени.
+          pagePath = linkedName == null ? typePagePath(element) : null;
+          linkedName = linkText;
+        }
         afterLink = true;
       } else if (node instanceof TextNode text && !(afterLink && text.isBlank())) {
-        appendTypeText(text.text(), name, types);
+        appendText(text.text());
         afterLink = false;
       }
       return false;
@@ -456,9 +467,22 @@ public class HtmlParser {
       return result;
     }
 
-    void finish(List<String> types) {
-      flushTypeName(name, types);
+    List<String> finish() {
+      flush();
       afterLink = false;
+      return types;
+    }
+
+    private void flush() {
+      var normalized = normalizeTypeName(name.toString());
+      if (!normalized.isEmpty()) {
+        // Сравниваем с текстом ссылки до канонизации текстовых форм AnyRef.
+        var path = pagePath != null && normalized.equals(normalizeTypeName(linkedName)) ? pagePath : null;
+        types = LinkedTypeNames.append(types, canonicalizeTypeName(normalized), path);
+      }
+      name.setLength(0);
+      linkedName = null;
+      pagePath = null;
     }
 
     private void addTrailingNode(Node node) {
@@ -550,6 +574,22 @@ public class HtmlParser {
       return null;
     }
     return PageSource.normalize(href.substring(i + marker.length()));
+  }
+
+  private String typePagePath(Element element) {
+    if (!"a".equalsIgnoreCase(element.tagName())) {
+      return null;
+    }
+    var href = element.attr("href");
+    if (!href.startsWith("v8help://SyntaxHelperContext/")) {
+      return null;
+    }
+    var path = hrefToPath(href);
+    if (path.isBlank()) {
+      return null;
+    }
+    var existing = typePagePaths.putIfAbsent(path, path);
+    return existing == null ? path : existing;
   }
 
   /** Индекс первого member-маркера ({@link #MEMBER_MARKERS}) в пути; {@code -1}, если нет. */
@@ -1022,7 +1062,7 @@ public class HtmlParser {
    * <p>
    * Если блока на странице нет — {@link TypePageCollectionInfo#EMPTY}.
    */
-  private static TypePageCollectionInfo parseCollectionInfo(Document document) {
+  private TypePageCollectionInfo parseCollectionInfo(Document document) {
     for (var chapter : document.select("p.V8SH_chapter, P.V8SH_chapter")) {
       var t = chapter.text().trim();
       if (!"Элементы коллекции:".equals(t) && !"Collection elements:".equals(t)) {
@@ -1038,8 +1078,8 @@ public class HtmlParser {
    * {@code <br>} на text-фрагменты и распределяет их по семантике
    * (имя типа / Для каждого / индексатор).
    */
-  private static TypePageCollectionInfo parseCollectionBlock(Element chapter) {
-    var fromLinks = new ArrayList<String>();
+  private TypePageCollectionInfo parseCollectionBlock(Element chapter) {
+    List<String> fromLinks = new ArrayList<>();
     var fragments = new ArrayList<String>();
     var current = new StringBuilder();
     // Имя типа — ссылка / текст ДО первого <br>. Всё после первого <br> —
@@ -1061,7 +1101,7 @@ public class HtmlParser {
         } else if ("a".equals(tag) && beforeFirstBr) {
           var name = el.text().trim();
           if (!name.isEmpty()) {
-            fromLinks.add(name);
+            fromLinks = LinkedTypeNames.append(fromLinks, name, typePagePath(el));
           }
         } else {
           // i, span, font, <a> в описании после <br> — собираем как текст
@@ -1253,7 +1293,7 @@ public class HtmlParser {
     var seeAlsoSection = false;
     var descriptionSeen = false;
     var seeAlso = new SeeAlsoCollector();
-    var typeLine = new TypeLine();
+    var typeLine = new TypeLine(result.types);
 
     for (Node node : document.body().childNodes()) {
       if (isFooterSeparator(node)) {
@@ -1286,14 +1326,14 @@ public class HtmlParser {
       if (descriptionSection) {
 
         if (node.attr("class").equals("V8SH_chapter")) {
-          typeLine.finish(result.types);
+          typeLine.finish();
           typeSection = false;
           descriptionSection = false;
         } else if (node instanceof TextNode n && containsTypeMarker(n.text())) {
           typeSection = true;
-          typeLine.startAtTypeMarker(n.text(), result.types);
+          typeLine.startAtTypeMarker(n.text());
         } else if (typeSection) {
-          if (typeLine.append(node, result.types)) {
+          if (typeLine.append(node)) {
             typeSection = false;
             for (Node tail : typeLine.takeTrailingNodes()) {
               collectionElementSection = appendPropertyDescriptionNode(
@@ -1371,7 +1411,7 @@ public class HtmlParser {
       }
     }
 
-    typeLine.finish(result.types);
+    result.types = typeLine.finish();
     seeAlso.flush(result.seeAlso);
 
     return result;
@@ -1386,7 +1426,8 @@ public class HtmlParser {
     if (collectionElementSection) {
       if (node instanceof Element n) {
         if (!"br".equalsIgnoreCase(n.tagName())) {
-          result.rawCollectionElementTypes.add(n.text());
+          result.rawCollectionElementTypes = LinkedTypeNames.append(
+            result.rawCollectionElementTypes, n.text(), typePagePath(n));
         }
         return false;
       }
@@ -1458,7 +1499,7 @@ public class HtmlParser {
     var afterHeading = false;
     var typeSection = false;
     var notesSection = false;
-    var typeLine = new TypeLine();
+    var typeLine = new TypeLine(result.types, false);
 
     for (Node node : document.body().childNodes()) {
       if (isFooterSeparator(node)) {
@@ -1478,7 +1519,7 @@ public class HtmlParser {
       }
       if (node.attr("class").equals("V8SH_chapter") && node instanceof Element n) {
         if (typeSection) {
-          typeLine.finish(result.types);
+          typeLine.finish();
         }
         var t = n.text();
         notesSection = t.contains("Примечание:") || t.contains("Note:");
@@ -1495,9 +1536,9 @@ public class HtmlParser {
       }
       if (node instanceof TextNode n && containsTypeMarker(n.text())) {
         typeSection = true;
-        typeLine.startAtTypeMarker(n.text(), result.types);
+        typeLine.startAtTypeMarker(n.text());
       } else if (typeSection) {
-        if (typeLine.append(node, result.types)) {
+        if (typeLine.append(node)) {
           typeSection = false;
           for (Node tail : typeLine.takeTrailingNodes()) {
             result.description = result.description.concat(getDescription(tail));
@@ -1507,7 +1548,7 @@ public class HtmlParser {
         result.description = result.description.concat(getDescription(node));
       }
     }
-    typeLine.finish(result.types);
+    typeLine.finish();
     return result;
   }
 
@@ -1526,7 +1567,7 @@ public class HtmlParser {
 
     var inParameter = false;
     var typeSection = false;
-    var typeLine = new TypeLine();
+    var typeLine = new TypeLine(result.types, false);
 
     for (Node node : document.body().childNodes()) {
       if (isFooterSeparator(node)) {
@@ -1535,7 +1576,7 @@ public class HtmlParser {
       }
       if (node.attr("class").equals("V8SH_chapter") && node instanceof Element n) {
         if (typeSection) {
-          typeLine.finish(result.types);
+          typeLine.finish();
           typeSection = false;
         }
         var match = QUERY_PARAMETER_TITLE.matcher(n.text().trim());
@@ -1554,9 +1595,9 @@ public class HtmlParser {
       }
       if (node instanceof TextNode n && containsParameterTypeMarker(n.text())) {
         typeSection = true;
-        typeLine.startAtParameterTypeMarker(n.text(), result.types);
+        typeLine.startAtParameterTypeMarker(n.text());
       } else if (typeSection) {
-        if (typeLine.append(node, result.types)) {
+        if (typeLine.append(node)) {
           typeSection = false;
           for (Node tail : typeLine.takeTrailingNodes()) {
             result.description = result.description.concat(getDescription(tail));
@@ -1566,7 +1607,7 @@ public class HtmlParser {
         result.description = result.description.concat(getDescription(node));
       }
     }
-    typeLine.finish(result.types);
+    typeLine.finish();
     return result;
   }
 
@@ -1646,8 +1687,8 @@ public class HtmlParser {
 
     MethodSignatureDescription currentMethodSignatureDescription = null;
     MethodSignatureParameterDescription currentMethodSignatureParameterDescription = null;
-    var returnTypeLine = new TypeLine();
-    var parameterTypeLine = new TypeLine();
+    var returnTypeLine = new TypeLine(result.returnValues);
+    TypeLine parameterTypeLine = null;
 
     // Ссылка «См. также» кодируется парой <a>: владелец (type-ссылка) + член
     // (ссылка с member-маркером). Член уже несёт владельца через href, поэтому
@@ -1719,16 +1760,16 @@ public class HtmlParser {
       if (returnValuesSection) {
 
         if (node.attr("class").equals("V8SH_chapter")) {
-          returnTypeLine.finish(result.returnValues);
+          returnTypeLine.finish();
           typeSection = false;
           returnValuesSection = false;
         } else {
 
           if (node instanceof TextNode n && containsTypeMarker(n.text())) {
             typeSection = true;
-            returnTypeLine.startAtTypeMarker(n.text(), result.returnValues);
+            returnTypeLine.startAtTypeMarker(n.text());
           } else if (typeSection) {
-            if (returnTypeLine.append(node, result.returnValues)) {
+            if (returnTypeLine.append(node)) {
               // Конец строки типа: flush аккумулятора, выходим из typeSection
               // (после <br> идёт текстовое описание возврата).
               typeSection = false;
@@ -1799,11 +1840,12 @@ public class HtmlParser {
             && node instanceof Element n) {
 
           if (currentMethodSignatureParameterDescription != null) {
-            parameterTypeLine.finish(currentMethodSignatureParameterDescription.types);
+            currentMethodSignatureParameterDescription.types = parameterTypeLine.finish();
             currentMethodSignatureDescription.parameters.add(currentMethodSignatureParameterDescription);
           }
 
           currentMethodSignatureParameterDescription = new MethodSignatureParameterDescription();
+          parameterTypeLine = new TypeLine(currentMethodSignatureParameterDescription.types);
           typeSection = false;
 
           var match = parameterNamePattern.matcher(n.text());
@@ -1818,7 +1860,7 @@ public class HtmlParser {
 
         } else if (node.attr("class").equals("V8SH_chapter")) {
           if (currentMethodSignatureParameterDescription != null) {
-            parameterTypeLine.finish(currentMethodSignatureParameterDescription.types);
+            currentMethodSignatureParameterDescription.types = parameterTypeLine.finish();
             currentMethodSignatureDescription.parameters.add(currentMethodSignatureParameterDescription);
             currentMethodSignatureParameterDescription = null;
           }
@@ -1828,9 +1870,9 @@ public class HtmlParser {
 
           if (node instanceof TextNode n && containsTypeMarker(n.text())) {
             typeSection = true;
-            parameterTypeLine.startAtTypeMarker(n.text(), currentMethodSignatureParameterDescription.types);
+            parameterTypeLine.startAtTypeMarker(n.text());
           } else if (typeSection) {
-            if (parameterTypeLine.append(node, currentMethodSignatureParameterDescription.types)) {
+            if (parameterTypeLine.append(node)) {
               typeSection = false;
               for (Node tail : parameterTypeLine.takeTrailingNodes()) {
                 currentMethodSignatureParameterDescription.description =
@@ -1916,7 +1958,7 @@ public class HtmlParser {
         if (t.contains("Вариант синтаксиса:") || t.contains("Syntax variant:")) {
 
           if (currentMethodSignatureParameterDescription != null) {
-            parameterTypeLine.finish(currentMethodSignatureParameterDescription.types);
+            currentMethodSignatureParameterDescription.types = parameterTypeLine.finish();
             currentMethodSignatureDescription.parameters.add(currentMethodSignatureParameterDescription);
             currentMethodSignatureParameterDescription = null;
           }
@@ -1939,10 +1981,10 @@ public class HtmlParser {
       }
     }
 
-    returnTypeLine.finish(result.returnValues);
+    result.returnValues = returnTypeLine.finish();
 
     if (currentMethodSignatureParameterDescription != null) {
-      parameterTypeLine.finish(currentMethodSignatureParameterDescription.types);
+      currentMethodSignatureParameterDescription.types = parameterTypeLine.finish();
       currentMethodSignatureDescription.parameters.add(currentMethodSignatureParameterDescription);
     }
 
@@ -1963,7 +2005,7 @@ public class HtmlParser {
     var result = new ConstructorDescription();
     result.recommendedReplacements = findRecommendedReplacements(document);
     MethodSignatureParameterDescription currentMethodSignatureParameterDescription = null;
-    var parameterTypeLine = new TypeLine();
+    TypeLine parameterTypeLine = null;
 
     var isDescription = false;
     var isParameters = false;
@@ -2006,7 +2048,7 @@ public class HtmlParser {
           seeAlso.flush(result.seeAlso);
         }
         if (currentMethodSignatureParameterDescription != null) {
-          parameterTypeLine.finish(currentMethodSignatureParameterDescription.types);
+          parameterTypeLine.finish();
         }
         isDescription = false;
         isParameters = false;
@@ -2060,11 +2102,12 @@ public class HtmlParser {
           && node instanceof Element n) {
 
           if (currentMethodSignatureParameterDescription != null) {
-            parameterTypeLine.finish(currentMethodSignatureParameterDescription.types);
+            currentMethodSignatureParameterDescription.types = parameterTypeLine.finish();
             result.parameters.add(currentMethodSignatureParameterDescription);
           }
 
           currentMethodSignatureParameterDescription = new MethodSignatureParameterDescription();
+          parameterTypeLine = new TypeLine(currentMethodSignatureParameterDescription.types);
           isTypeSection = false;
 
           var match = parameterNamePattern.matcher(n.text());
@@ -2081,9 +2124,9 @@ public class HtmlParser {
 
           if (node instanceof TextNode n && containsTypeMarker(n.text())) {
             isTypeSection = true;
-            parameterTypeLine.startAtTypeMarker(n.text(), currentMethodSignatureParameterDescription.types);
+            parameterTypeLine.startAtTypeMarker(n.text());
           } else if (isTypeSection) {
-            if (parameterTypeLine.append(node, currentMethodSignatureParameterDescription.types)) {
+            if (parameterTypeLine.append(node)) {
               isTypeSection = false;
               for (Node tail : parameterTypeLine.takeTrailingNodes()) {
                 currentMethodSignatureParameterDescription.description =
@@ -2101,7 +2144,7 @@ public class HtmlParser {
     }
 
     if (currentMethodSignatureParameterDescription != null) {
-      parameterTypeLine.finish(currentMethodSignatureParameterDescription.types);
+      currentMethodSignatureParameterDescription.types = parameterTypeLine.finish();
       result.parameters.add(currentMethodSignatureParameterDescription);
     }
 
@@ -2217,8 +2260,8 @@ public class HtmlParser {
   @Getter
   protected static class PropertyDescription {
     private String accessMode = "";
-    private final List<String> types = new ArrayList<>();
-    private final List<String> rawCollectionElementTypes = new ArrayList<>();
+    private List<String> types = new ArrayList<>();
+    private List<String> rawCollectionElementTypes = new ArrayList<>();
     private String description = "";
     private String notes = "";
     private List<String> availabilities = Collections.emptyList();
@@ -2265,7 +2308,7 @@ public class HtmlParser {
   @Getter
   protected static class MethodDescription {
 
-    private final List<String> returnValues = new ArrayList<>();
+    private List<String> returnValues = new ArrayList<>();
     private String description = "";
     private String returnValueDescription = "";
     private String notes = "";
@@ -2302,7 +2345,7 @@ public class HtmlParser {
     private String description = "";
     private boolean isRequired = false;
     private boolean variadic = false;
-    private final List<String> types = new ArrayList<>();
+    private List<String> types = new ArrayList<>();
 
     private MethodSignatureParameterDescription() {
     }

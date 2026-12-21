@@ -22,7 +22,7 @@ import java.util.List;
  * <p>
  * Сырые имена типов-элементов из блока «Элементы коллекции:» страницы СП
  * хранятся в {@link #rawCollectionElementTypes} и резолвятся в
- * {@link Context}-объекты через {@link #processRawTypes(Map)}
+ * {@link Context}-объекты через {@link #bindRawTypes(TypeBindingIndex)}
  * один раз в конструкторе {@link PlatformContextProvider}.
  */
 @Builder
@@ -52,7 +52,7 @@ public class PlatformContextCollection implements ContextCollection {
     /** Путь страницы в HBK — ключ сопоставления ru↔en, см. {@link PlatformContextType}. */
     @Builder.Default
     private final String pagePath = "";
-    private final List<String> rawCollectionElementTypes;
+    private List<String> rawCollectionElementTypes;
     private final List<Context> collectionElementTypes = new ArrayList<>();
     private final boolean supportsForEach;
     @Builder.Default
@@ -166,22 +166,12 @@ public class PlatformContextCollection implements ContextCollection {
         return name.toString();
     }
 
-    /**
-     * Резолвит сырые имена типов-элементов через переданный индекс.
-     * Безымянные / неизвестные имена игнорируются. Имя метода и сигнатура
-     * совпадают с {@code processRawTypes} у других {@code Platform*}-классов
-     * (Property, Method, Event, Constructor), что позволяет единообразно
-     * вызывать его в {@link PlatformContextProvider}.
-     */
+    /** Адаптер привязки имён типов-элементов через переданную карту. */
     protected void processRawTypes(Map<String, Context> typeIndex) {
-        if (rawCollectionElementTypes == null) {
-            return;
-        }
-        for (var raw : rawCollectionElementTypes) {
-            var resolved = typeIndex.get(raw);
-            if (resolved != null) {
-                collectionElementTypes.add(resolved);
-            }
-        }
+        rawCollectionElementTypes = TypeBindingIndex.bind(rawCollectionElementTypes, collectionElementTypes, typeIndex);
+    }
+
+    void bindRawTypes(TypeBindingIndex typeIndex) {
+        rawCollectionElementTypes = typeIndex.bind(rawCollectionElementTypes, collectionElementTypes);
     }
 }

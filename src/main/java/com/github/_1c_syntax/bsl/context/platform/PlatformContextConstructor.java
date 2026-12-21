@@ -77,4 +77,10 @@ public class PlatformContextConstructor implements ContextConstructor {
             ((PlatformContextSignatureParameter) p).processRawTypes(typeIndex);
         }
     }
+
+    void bindRawTypes(TypeBindingIndex typeIndex) {
+        for (var p : parameters) {
+            ((PlatformContextSignatureParameter) p).bindRawTypes(typeIndex);
+        }
+    }
 }

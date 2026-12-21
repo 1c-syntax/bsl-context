@@ -30,9 +30,9 @@ public class PlatformContextProperty implements ContextProperty {
     @Builder.Default
     private final List<String> examples = List.of();
     private final List<Context> types = new ArrayList<>();
-    private final List<String> rawTypes;
+    private List<String> rawTypes;
     @Builder.Default
-    private final List<String> rawCollectionElementTypes = List.of();
+    private List<String> rawCollectionElementTypes = List.of();
     private final List<Context> collectionElementTypes = new ArrayList<>();
 
     @Override
@@ -101,18 +101,13 @@ public class PlatformContextProperty implements ContextProperty {
     }
 
     protected void processRawTypes(Map<String, Context> typeIndex) {
-        for (var raw : rawTypes) {
-            var resolved = typeIndex.get(raw);
-            if (resolved != null) {
-                types.add(resolved);
-            }
-        }
-        for (var raw : rawCollectionElementTypes) {
-            var resolved = typeIndex.get(raw);
-            if (resolved != null) {
-                collectionElementTypes.add(resolved);
-            }
-        }
+        rawTypes = TypeBindingIndex.bind(rawTypes, types, typeIndex);
+        rawCollectionElementTypes = TypeBindingIndex.bind(rawCollectionElementTypes, collectionElementTypes, typeIndex);
+    }
+
+    void bindRawTypes(TypeBindingIndex typeIndex) {
+        rawTypes = typeIndex.bind(rawTypes, types);
+        rawCollectionElementTypes = typeIndex.bind(rawCollectionElementTypes, collectionElementTypes);
     }
 
 }

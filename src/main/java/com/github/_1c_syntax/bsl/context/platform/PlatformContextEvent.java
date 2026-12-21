@@ -87,4 +87,10 @@ public class PlatformContextEvent implements ContextEvent{
     }
   }
 
+  void bindRawTypes(TypeBindingIndex typeIndex) {
+    for (var sig : signatures) {
+      ((PlatformContextMethodSignature) sig).bindRawTypes(typeIndex);
+    }
+  }
+
 }

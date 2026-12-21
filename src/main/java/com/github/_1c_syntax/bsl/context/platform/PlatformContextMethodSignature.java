@@ -57,4 +57,10 @@ public class PlatformContextMethodSignature implements ContextMethodSignature {
     }
   }
 
+  void bindRawTypes(TypeBindingIndex typeIndex) {
+    for (var p : parameters) {
+      ((PlatformContextSignatureParameter) p).bindRawTypes(typeIndex);
+    }
+  }
+
 }
