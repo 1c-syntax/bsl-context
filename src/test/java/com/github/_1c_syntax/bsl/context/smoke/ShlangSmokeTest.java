@@ -82,7 +82,7 @@ class ShlangSmokeTest {
         // Sanity assertions.
         var primitiveNames = primitives.stream().map(t -> t.name().getName()).toList();
         assertThat(primitiveNames).contains(
-            "Строка", "Число", "Дата", "Булево", "Тип", "Null", "Неопределено", "Произвольный"
+            "Строка", "Число", "Дата", "Булево", "Тип", "Null", "Неопределено", "Произвольный", "ЛюбаяСсылка"
         );
         // Описание примитивов из shlang должно быть непустым (для большинства).
         var stringPrimitive = primitives.stream()

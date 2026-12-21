@@ -5,6 +5,7 @@ import com.github.eightm.lib.Page;
 import org.junit.jupiter.api.Test;
 
 import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
@@ -95,6 +96,161 @@ class HtmlParserTest {
     }
 
     // --- methods ---
+
+    @Test
+    void parseParameterTypeSplitAcrossHtmlNodes() throws URISyntaxException {
+        var method = parseMethodPage("methods/method_with_split_type");
+        assertThat(method.getSignatures().getFirst().getParameters().getFirst())
+            .hasFieldOrPropertyWithValue("types",
+                List.of("СсылкаНаЭлемент.<Имя элемента>", "Булево", "ОбъектМетаданных: Макет", "ЛюбаяСсылка"));
+    }
+
+    @Test
+    void parseMethodPage_ParameterTypeEndsAtChapterWithoutBr() throws URISyntaxException {
+        var method = parseMethodPage("methods/method_parameter_type_before_chapter");
+        assertThat(method.getSignatures().getFirst().getParameters()).singleElement()
+            .hasFieldOrPropertyWithValue("types", List.of("Строка"));
+        assertThat(method.getReturnValues()).containsExactly("Булево");
+        assertThat(method.getReturnValueDescription()).contains("Результат проверки.");
+    }
+
+    @Test
+    void canonicalizesAnyRefPhrasesAcrossPagesAndLanguages() {
+        var source = new PageSource.InMemory(Map.of(
+            "prop_ru.html", """
+                <html><body>
+                <p class="V8SH_chapter">Описание:</p>Тип: Ссылка на объект информационной базы, <a href="v8help://SyntaxHelperLanguage/def_Undefined">Неопределено</a>.<br>
+                </body></html>
+                """.getBytes(StandardCharsets.UTF_8),
+            "prop_en.html", """
+                <html><body>
+                <p class="V8SH_chapter">Description:</p>Type: Reference to object of information base, <a href="v8help://SyntaxHelperLanguage/def_Undefined">Undefined</a>.<br>
+                </body></html>
+                """.getBytes(StandardCharsets.UTF_8),
+            "method_en.html", """
+                <html><body>
+                <p class="V8SH_chapter">Syntax:</p>Check(&lt;Data&gt;)
+                <p class="V8SH_chapter">Parameters:</p><div class="V8SH_rubric">&lt;Data&gt; (required)</div>Type: Any reference, Object reference, <a href="v8help://SyntaxHelperLanguage/def_String">String</a>.<br>
+                <p class="V8SH_chapter">Returned value:</p>Type: all references to database objects.<br>
+                </body></html>
+                """.getBytes(StandardCharsets.UTF_8),
+            "ctor_ru.html", """
+                <html><body>
+                <p class="V8SH_chapter">Синтаксис:</p>Новый Момент(&lt;Ссылка&gt;, &lt;Дата&gt;)
+                <p class="V8SH_chapter">Параметры:</p>
+                <div class="V8SH_rubric">&lt;Ссылка&gt; (обязательный)</div>Тип: Ссылка на объект информационной базы
+                <div class="V8SH_rubric">&lt;Дата&gt; (обязательный)</div>Тип: <a href="v8help://SyntaxHelperLanguage/def_Date">Дата</a><p class="V8SH_chapter">Описание:</p>Описание конструктора.
+                </body></html>
+                """.getBytes(StandardCharsets.UTF_8)
+        ));
+        var parser = new HtmlParser(source);
+
+        assertThat(parser.parsePropertyPage(page("prop_ru.html")).getTypes())
+            .containsExactly("ЛюбаяСсылка", "Неопределено");
+        assertThat(parser.parsePropertyPage(page("prop_en.html")).getTypes())
+            .containsExactly("AnyRef", "Undefined");
+
+        var methodEn = parser.parseMethodPage(page("method_en.html"));
+        assertThat(methodEn.getSignatures().getFirst().getParameters().getFirst().getTypes())
+            .containsExactly("AnyRef", "AnyRef", "String");
+        assertThat(methodEn.getReturnValues()).containsExactly("AnyRef");
+
+        var ctorRu = parser.parseConstructorPage(page("ctor_ru.html"));
+        assertThat(ctorRu.getParameters()).hasSize(2);
+        assertThat(ctorRu.getParameters().get(0).getTypes()).containsExactly("ЛюбаяСсылка");
+        assertThat(ctorRu.getParameters().get(1).getTypes()).containsExactly("Дата");
+        assertThat(ctorRu.getDescription()).contains("Описание конструктора.");
+    }
+
+    @Test
+    void terminatesTypeLineOnNestedBrAndPreservesPlainTextArbitraryAcrossLanguages() {
+        var source = new PageSource.InMemory(Map.of(
+            "prop_nested_br.html", """
+                <html><body>
+                <p class="V8SH_chapter">Description:</p>Type: <a href="v8help://SyntaxHelperLanguage/def_String">String</a><span><br></span>Description of property.
+                </body></html>
+                """.getBytes(StandardCharsets.UTF_8),
+            "prop_wrapped_tail.html", """
+                <html><body>
+                <p class="V8SH_chapter">Описание:</p>Тип: <span><a href="v8help://SyntaxHelperLanguage/def_Number">Число</a><br>Описание внутри обёртки.</span> Хвост снаружи.
+                </body></html>
+                """.getBytes(StandardCharsets.UTF_8),
+            "prop_arbitrary_ru.html", """
+                <html><body>
+                <p class="V8SH_chapter">Описание:</p>Тип: Произвольный.<br>Любое значение.
+                </body></html>
+                """.getBytes(StandardCharsets.UTF_8),
+            "method_en.html", """
+                <html><body>
+                <p class="V8SH_chapter">Syntax:</p>Apply(&lt;Value&gt;, &lt;Label&gt;)
+                <p class="V8SH_chapter">Parameters:</p>
+                <div class="V8SH_rubric">&lt;Value&gt; (required)</div>Type: Arbitrary.<br>Any value.
+                <div class="V8SH_rubric">&lt;Label&gt; (optional)</div>Type: <span><a href="v8help://SyntaxHelperLanguage/def_String">String</a><br>Wrapped parameter description.</span>
+                <p class="V8SH_chapter">Returned value:</p>Type: <a href="v8help://SyntaxHelperLanguage/def_Boolean">Boolean</a><span><br></span>Operation result.
+                </body></html>
+                """.getBytes(StandardCharsets.UTF_8),
+            "ctor_nested_br.html", """
+                <html><body>
+                <p class="V8SH_chapter">Синтаксис:</p>Новый Виджет(&lt;Имя&gt;)
+                <p class="V8SH_chapter">Параметры:</p>
+                <div class="V8SH_rubric">&lt;Имя&gt; (обязательный)</div>Тип: <a href="v8help://SyntaxHelperLanguage/def_String">Строка</a><span><br></span>Имя виджета.
+                </body></html>
+                """.getBytes(StandardCharsets.UTF_8),
+            "query_field_nested_br.html", """
+                <html><body>
+                <div class="V8SH_heading">Field</div>
+                Type: <a href="v8help://SyntaxHelperLanguage/def_Boolean">Boolean</a><span><br></span>Active flag.
+                </body></html>
+                """.getBytes(StandardCharsets.UTF_8),
+            "query_param_nested_br.html", """
+                <html><body>
+                <p class="V8SH_chapter">Period (optional)</p>
+                Parameter type: <a href="v8help://SyntaxHelperLanguage/def_Date">Date</a><span><br></span>Boundary date.
+                </body></html>
+                """.getBytes(StandardCharsets.UTF_8)
+        ));
+        var parser = new HtmlParser(source);
+
+        var propNestedBr = parser.parsePropertyPage(page("prop_nested_br.html"));
+        assertThat(propNestedBr.getTypes()).containsExactly("String");
+        assertThat(propNestedBr.getDescription())
+            .contains("Description of property.")
+            .doesNotContain("String");
+
+        var propWrappedTail = parser.parsePropertyPage(page("prop_wrapped_tail.html"));
+        assertThat(propWrappedTail.getTypes()).containsExactly("Число");
+        assertThat(propWrappedTail.getDescription())
+            .contains("Описание внутри обёртки.", "Хвост снаружи.");
+
+        var propArbitraryRu = parser.parsePropertyPage(page("prop_arbitrary_ru.html"));
+        assertThat(propArbitraryRu.getTypes()).containsExactly("Произвольный");
+        assertThat(propArbitraryRu.getDescription()).contains("Любое значение.");
+
+        var methodEn = parser.parseMethodPage(page("method_en.html"));
+        var params = methodEn.getSignatures().getFirst().getParameters();
+        assertThat(params).hasSize(2);
+        assertThat(params.get(0).getTypes()).containsExactly("Arbitrary");
+        assertThat(params.get(0).getDescription()).contains("Any value.");
+        assertThat(params.get(1).getTypes()).containsExactly("String");
+        assertThat(params.get(1).getDescription()).contains("Wrapped parameter description.");
+        assertThat(methodEn.getReturnValues()).containsExactly("Boolean");
+        assertThat(methodEn.getReturnValueDescription()).contains("Operation result.");
+
+        var ctorNestedBr = parser.parseConstructorPage(page("ctor_nested_br.html"));
+        assertThat(ctorNestedBr.getParameters()).singleElement()
+            .satisfies(param -> {
+                assertThat(param.getTypes()).containsExactly("Строка");
+                assertThat(param.getDescription()).contains("Имя виджета.");
+            });
+
+        var queryField = parser.parseQueryTableFieldPage(page("query_field_nested_br.html"));
+        assertThat(queryField.getTypes()).containsExactly("Boolean");
+        assertThat(queryField.getDescription()).contains("Active flag.");
+
+        var queryParam = parser.parseQueryTableParameterPage(page("query_param_nested_br.html"));
+        assertThat(queryParam.getTypes()).containsExactly("Date");
+        assertThat(queryParam.getDescription()).contains("Boundary date.");
+    }
 
     @Test
     void parseMethodPage_NoParamsNoReturn() throws URISyntaxException {
