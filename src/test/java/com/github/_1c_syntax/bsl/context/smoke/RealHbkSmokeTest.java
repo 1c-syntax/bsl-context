@@ -82,6 +82,7 @@ class RealHbkSmokeTest {
         assertResolves(provider, "Структура", "Structure");
         assertResolves(provider, "Соответствие", "Map");
         assertResolves(provider, "ТаблицаЗначений", "ValueTable");
+        assertResolves(provider, "ЛюбаяСсылка", "AnyRef");
 
         // Generic-эвристика должна срабатывать на ожидаемых семействах типов.
         var generics = collectGenericTypeNames(provider);
@@ -859,6 +860,54 @@ class RealHbkSmokeTest {
         // конструктор Массив описан в СП как «КоличествоЭлементов1[, …]» —
         // нотация ушла. Проверяем только что параметры в принципе есть.
         assertThat(paramNames).isNotEmpty();
+
+        // === AnyRef (ЛюбаяСсылка) и многоузловые типы параметров ===
+        var writeLogEvent = global.methods().stream()
+            .filter(m -> m.name().getName().equals("ЗаписьЖурналаРегистрации"))
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("ЗаписьЖурналаРегистрации not found"));
+        var writeLogDataParam = writeLogEvent.signatures().getFirst().parameters().stream()
+            .filter(p -> p.name().getName().equals("Данные"))
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("параметр Данные не найден"));
+        assertThat(writeLogDataParam.types())
+            .extracting(c -> c.name().getName())
+            .contains("ЛюбаяСсылка", "Число", "Строка", "Дата", "Булево", "Неопределено", "Null", "Тип");
+
+        var getUrl = global.methods().stream()
+            .filter(m -> m.name().getName().equals("ПолучитьНавигационнуюСсылку"))
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("ПолучитьНавигационнуюСсылку not found"));
+        assertThat(getUrl.signatures().stream()
+            .flatMap(sig -> sig.parameters().stream())
+            .filter(p -> p.name().getName().equals("Объект"))
+            .flatMap(p -> p.types().stream())
+            .map(c -> c.name().getName()))
+            .contains("ЛюбаяСсылка", "РегистрСведенийКлючЗаписи.<Имя регистра сведений>");
+
+        var registerChanges = methodOf(provider, "ПланыОбменаМенеджер", "ЗарегистрироватьИзменения");
+        var nodesParam = registerChanges.signatures().getFirst().parameters().stream()
+            .filter(p -> p.name().getName().equals("Узлы"))
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("параметр Узлы не найден"));
+        assertThat(nodesParam.types())
+            .extracting(c -> c.name().getName())
+            .contains("ПланОбменаСсылка.<Имя плана обмена>", "Массив");
+
+        var pointInTime = (ContextType) provider.getContextByName("МоментВремени").orElseThrow();
+        var refProp = pointInTime.properties().stream()
+            .filter(p -> p.name().getName().equals("Ссылка"))
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("МоментВремени.Ссылка не найдено"));
+        assertThat(refProp.types())
+            .extracting(c -> c.name().getName())
+            .contains("ЛюбаяСсылка", "Неопределено");
+        assertThat(pointInTime.constructors().stream()
+            .flatMap(c -> c.parameters().stream())
+            .filter(p -> p.name().getName().equals("Ссылка"))
+            .flatMap(p -> p.types().stream())
+            .map(c -> c.name().getName()))
+            .contains("ЛюбаяСсылка");
     }
 
     private static void assertCollection(

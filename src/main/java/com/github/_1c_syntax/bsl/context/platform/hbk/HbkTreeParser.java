@@ -31,6 +31,7 @@ import com.github._1c_syntax.bsl.context.platform.PlatformGlobalContext;
 import com.github._1c_syntax.bsl.context.platform.PlatformQueryTable;
 import com.github._1c_syntax.bsl.context.platform.PlatformQueryTableField;
 import com.github._1c_syntax.bsl.context.platform.PlatformQueryTableParameter;
+import com.github._1c_syntax.bsl.context.platform.primitive.AnyRefType;
 import com.github._1c_syntax.bsl.context.platform.primitive.ArbitraryType;
 import com.github.eightm.lib.DoubleLanguageString;
 import com.github.eightm.lib.Page;
@@ -109,10 +110,11 @@ public class HbkTreeParser {
      * @param extra    дополнительные контексты (shlang-примитивы и keyword'ы)
      */
     public List<Context> parse(TableOfContent tree, List<Context> extra) {
-        // Произвольный — псевдо-маркер «любой тип», в shlang страницы нет,
-        // поэтому остаётся хардкодом. Остальные примитивы приходят через
-        // extra из shlang.
+        // Произвольный и ЛюбаяСсылка — псевдо-маркеры «любой тип» / «любая ссылка»,
+        // отдельных страниц в shlang нет, поэтому остаются встроенными.
+        // Остальные примитивы приходят через extra из shlang.
         contexts.add(new ArbitraryType());
+        contexts.add(new AnyRefType());
         contexts.addAll(extra);
 
         // Индекс путей страниц нужен HtmlParser'у для квалификации ссылок в

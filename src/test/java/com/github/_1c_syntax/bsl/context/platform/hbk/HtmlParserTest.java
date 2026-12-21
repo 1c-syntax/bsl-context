@@ -5,6 +5,7 @@ import com.github.eightm.lib.Page;
 import org.junit.jupiter.api.Test;
 
 import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
@@ -101,7 +102,7 @@ class HtmlParserTest {
         var method = parseMethodPage("methods/method_with_split_type");
         assertThat(method.getSignatures().getFirst().getParameters().getFirst())
             .hasFieldOrPropertyWithValue("types",
-                List.of("СсылкаНаЭлемент.<Имя элемента>", "Булево", "ОбъектМетаданных: Макет", "Ссылочные значения"));
+                List.of("СсылкаНаЭлемент.<Имя элемента>", "Булево", "ОбъектМетаданных: Макет", "ЛюбаяСсылка"));
     }
 
     @Test
@@ -111,6 +112,54 @@ class HtmlParserTest {
             .hasFieldOrPropertyWithValue("types", List.of("Строка"));
         assertThat(method.getReturnValues()).containsExactly("Булево");
         assertThat(method.getReturnValueDescription()).contains("Результат проверки.");
+    }
+
+    @Test
+    void canonicalizesAnyRefPhrasesAcrossPagesAndLanguages() {
+        var source = new PageSource.InMemory(Map.of(
+            "prop_ru.html", """
+                <html><body>
+                <p class="V8SH_chapter">Описание:</p>Тип: Ссылка на объект информационной базы, <a href="v8help://SyntaxHelperLanguage/def_Undefined">Неопределено</a>.<br>
+                </body></html>
+                """.getBytes(StandardCharsets.UTF_8),
+            "prop_en.html", """
+                <html><body>
+                <p class="V8SH_chapter">Description:</p>Type: Reference to object of information base, <a href="v8help://SyntaxHelperLanguage/def_Undefined">Undefined</a>.<br>
+                </body></html>
+                """.getBytes(StandardCharsets.UTF_8),
+            "method_en.html", """
+                <html><body>
+                <p class="V8SH_chapter">Syntax:</p>Check(&lt;Data&gt;)
+                <p class="V8SH_chapter">Parameters:</p><div class="V8SH_rubric">&lt;Data&gt; (required)</div>Type: Any reference, Object reference, <a href="v8help://SyntaxHelperLanguage/def_String">String</a>.<br>
+                <p class="V8SH_chapter">Returned value:</p>Type: all references to database objects.<br>
+                </body></html>
+                """.getBytes(StandardCharsets.UTF_8),
+            "ctor_ru.html", """
+                <html><body>
+                <p class="V8SH_chapter">Синтаксис:</p>Новый Момент(&lt;Ссылка&gt;, &lt;Дата&gt;)
+                <p class="V8SH_chapter">Параметры:</p>
+                <div class="V8SH_rubric">&lt;Ссылка&gt; (обязательный)</div>Тип: Ссылка на объект информационной базы
+                <div class="V8SH_rubric">&lt;Дата&gt; (обязательный)</div>Тип: <a href="v8help://SyntaxHelperLanguage/def_Date">Дата</a><p class="V8SH_chapter">Описание:</p>Описание конструктора.
+                </body></html>
+                """.getBytes(StandardCharsets.UTF_8)
+        ));
+        var parser = new HtmlParser(source);
+
+        assertThat(parser.parsePropertyPage(page("prop_ru.html")).getTypes())
+            .containsExactly("ЛюбаяСсылка", "Неопределено");
+        assertThat(parser.parsePropertyPage(page("prop_en.html")).getTypes())
+            .containsExactly("AnyRef", "Undefined");
+
+        var methodEn = parser.parseMethodPage(page("method_en.html"));
+        assertThat(methodEn.getSignatures().getFirst().getParameters().getFirst().getTypes())
+            .containsExactly("AnyRef", "AnyRef", "String");
+        assertThat(methodEn.getReturnValues()).containsExactly("AnyRef");
+
+        var ctorRu = parser.parseConstructorPage(page("ctor_ru.html"));
+        assertThat(ctorRu.getParameters()).hasSize(2);
+        assertThat(ctorRu.getParameters().get(0).getTypes()).containsExactly("ЛюбаяСсылка");
+        assertThat(ctorRu.getParameters().get(1).getTypes()).containsExactly("Дата");
+        assertThat(ctorRu.getDescription()).contains("Описание конструктора.");
     }
 
     @Test

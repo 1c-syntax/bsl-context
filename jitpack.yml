@@ -1,4 +1,0 @@
-jdk:
-  - openjdk21
-install:
-  - ./gradlew -Dversioning.disable=true -Pversion="$VERSION" build publishToMavenLocal
