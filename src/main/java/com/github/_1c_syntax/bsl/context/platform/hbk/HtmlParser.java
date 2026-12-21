@@ -13,7 +13,6 @@ import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.nodes.Node;
 import org.jsoup.nodes.TextNode;
-import org.jsoup.parser.Tag;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -384,11 +383,13 @@ public class HtmlParser {
   /**
    * Аккумулятор строки «Тип: …» / «Тип параметра: …»: собирает составные имена
    * из нескольких HTML-узлов (например, {@code <a>СправочникСсылка.</a><span>&lt;</span><a>Имя</a><span>&gt;</span>}),
-   * разворачивает не-ссылочные обёртки ({@code <span><a>…</a></span>}, {@code <span>, </span>})
+   * разворачивает не-ссылочные обёртки ({@code <span><a>…</a></span>}, {@code <span>, </span>}),
+   * отслеживает конец строки типов по {@code <br>} (в том числе вложенному в обёртку)
    * и режет текст вне ссылок по {@link #TYPE_SEPARATOR}.
    */
   private static final class TypeLine {
     private final StringBuilder name = new StringBuilder();
+    private List<Node> trailingNodes;
     private boolean afterLink;
 
     void startAtTypeMarker(String text, List<String> types) {
@@ -403,18 +404,36 @@ public class HtmlParser {
 
     private void start(String text, int tailStart, List<String> types) {
       finish(types);
+      trailingNodes = null;
       if (tailStart >= 0 && tailStart < text.length()) {
         appendTypeText(text.substring(tailStart), name, types);
       }
     }
 
-    void append(Node node, List<String> types) {
+    /**
+     * Добавляет очередной узел к строке типов.
+     *
+     * @return {@code true}, если встретился {@code <br>} (на верхнем уровне или внутри
+     *         не-ссылочной обёртки) и секция типов завершена; узлы обёртки, идущие после
+     *         вложенного {@code <br>}, сохраняются для последующего извлечения через
+     *         {@link #takeTrailingNodes()}
+     */
+    boolean append(Node node, List<String> types) {
       if (node instanceof Element element) {
-        if (!element.tagName().equalsIgnoreCase("a")) {
+        if ("br".equalsIgnoreCase(element.tagName())) {
+          finish(types);
+          return true;
+        }
+        if (!"a".equalsIgnoreCase(element.tagName())) {
+          var ended = false;
           for (Node child : element.childNodes()) {
-            append(child, types);
+            if (ended) {
+              addTrailingNode(child);
+            } else if (append(child, types)) {
+              ended = true;
+            }
           }
-          return;
+          return ended;
         }
         if (afterLink) {
           flushTypeName(name, types);
@@ -425,11 +444,28 @@ public class HtmlParser {
         appendTypeText(text.text(), name, types);
         afterLink = false;
       }
+      return false;
+    }
+
+    List<Node> takeTrailingNodes() {
+      if (trailingNodes == null) {
+        return Collections.emptyList();
+      }
+      var result = trailingNodes;
+      trailingNodes = null;
+      return result;
     }
 
     void finish(List<String> types) {
       flushTypeName(name, types);
       afterLink = false;
+    }
+
+    private void addTrailingNode(Node node) {
+      if (trailingNodes == null) {
+        trailingNodes = new ArrayList<>();
+      }
+      trailingNodes.add(node);
     }
   }
 
@@ -1257,39 +1293,16 @@ public class HtmlParser {
           typeSection = true;
           typeLine.startAtTypeMarker(n.text(), result.types);
         } else if (typeSection) {
-
-          if (node instanceof Element n && n.tag().equals(Tag.valueOf("br"))) {
-            typeLine.finish(result.types);
+          if (typeLine.append(node, result.types)) {
             typeSection = false;
-          } else {
-            typeLine.append(node, result.types);
-          }
-
-        } else if (node instanceof TextNode n && containsCollectionElementMarker(n.text())) {
-          collectionElementSection = true;
-        } else if (collectionElementSection) {
-          if (node instanceof Element n && !n.tag().equals(Tag.valueOf("br"))) {
-            result.rawCollectionElementTypes.add(n.text());
-            collectionElementSection = false;
-          } else if (node instanceof Element n && n.tag().equals(Tag.valueOf("br"))) {
-            collectionElementSection = false;
+            for (Node tail : typeLine.takeTrailingNodes()) {
+              collectionElementSection = appendPropertyDescriptionNode(
+                tail, result, collectionElementSection);
+            }
           }
         } else {
-
-          var text = "";
-
-          if (node instanceof TextNode n) {
-            text = n.text();
-          } else if (node instanceof Element n) {
-            text = n.wholeText();
-          }
-
-          text = text.replace(";", ";\n")
-                  .replace(":", ":\n");
-
-          result.description = result.description
-                  .concat(text);
-
+          collectionElementSection = appendPropertyDescriptionNode(
+            node, result, collectionElementSection);
         }
 
       }
@@ -1363,6 +1376,24 @@ public class HtmlParser {
 
     return result;
 
+  }
+
+  private boolean appendPropertyDescriptionNode(
+      Node node, PropertyDescription result, boolean collectionElementSection) {
+    if (node instanceof TextNode n && containsCollectionElementMarker(n.text())) {
+      return true;
+    }
+    if (collectionElementSection) {
+      if (node instanceof Element n) {
+        if (!"br".equalsIgnoreCase(n.tagName())) {
+          result.rawCollectionElementTypes.add(n.text());
+        }
+        return false;
+      }
+      return true;
+    }
+    result.description = result.description.concat(getDescription(node));
+    return false;
   }
 
   /**
@@ -1466,11 +1497,11 @@ public class HtmlParser {
         typeSection = true;
         typeLine.startAtTypeMarker(n.text(), result.types);
       } else if (typeSection) {
-        if (node instanceof Element n && n.tag().equals(Tag.valueOf("br"))) {
-          typeLine.finish(result.types);
+        if (typeLine.append(node, result.types)) {
           typeSection = false;
-        } else {
-          typeLine.append(node, result.types);
+          for (Node tail : typeLine.takeTrailingNodes()) {
+            result.description = result.description.concat(getDescription(tail));
+          }
         }
       } else {
         result.description = result.description.concat(getDescription(node));
@@ -1525,11 +1556,11 @@ public class HtmlParser {
         typeSection = true;
         typeLine.startAtParameterTypeMarker(n.text(), result.types);
       } else if (typeSection) {
-        if (node instanceof Element n && n.tag().equals(Tag.valueOf("br"))) {
-          typeLine.finish(result.types);
+        if (typeLine.append(node, result.types)) {
           typeSection = false;
-        } else {
-          typeLine.append(node, result.types);
+          for (Node tail : typeLine.takeTrailingNodes()) {
+            result.description = result.description.concat(getDescription(tail));
+          }
         }
       } else {
         result.description = result.description.concat(getDescription(node));
@@ -1697,27 +1728,17 @@ public class HtmlParser {
             typeSection = true;
             returnTypeLine.startAtTypeMarker(n.text(), result.returnValues);
           } else if (typeSection) {
-
-            if (node instanceof Element n && n.tag().equals(Tag.valueOf("br"))) {
+            if (returnTypeLine.append(node, result.returnValues)) {
               // Конец строки типа: flush аккумулятора, выходим из typeSection
               // (после <br> идёт текстовое описание возврата).
-              returnTypeLine.finish(result.returnValues);
               typeSection = false;
-            } else {
-              returnTypeLine.append(node, result.returnValues);
+              for (Node tail : returnTypeLine.takeTrailingNodes()) {
+                appendReturnValueDescription(result, tail);
+              }
             }
-
           } else {
             // После списка типов идёт описание возврата (текст / <a>-ссылки).
-            String text = "";
-            if (node instanceof TextNode n) {
-              text = n.text();
-            } else if (node instanceof Element n) {
-              text = n.wholeText();
-            }
-            if (!text.isBlank()) {
-              result.returnValueDescription = result.returnValueDescription.concat(text);
-            }
+            appendReturnValueDescription(result, node);
           }
 
         }
@@ -1803,36 +1824,22 @@ public class HtmlParser {
           }
           parametersSection = false;
           typeSection = false;
-        } else {
+        } else if (currentMethodSignatureParameterDescription != null) {
 
           if (node instanceof TextNode n && containsTypeMarker(n.text())) {
             typeSection = true;
-
             parameterTypeLine.startAtTypeMarker(n.text(), currentMethodSignatureParameterDescription.types);
-
           } else if (typeSection) {
-
-            if (node instanceof Element n && n.tag().equals(Tag.valueOf("br"))) {
-              parameterTypeLine.finish(currentMethodSignatureParameterDescription.types);
+            if (parameterTypeLine.append(node, currentMethodSignatureParameterDescription.types)) {
               typeSection = false;
-            } else {
-              parameterTypeLine.append(node, currentMethodSignatureParameterDescription.types);
+              for (Node tail : parameterTypeLine.takeTrailingNodes()) {
+                currentMethodSignatureParameterDescription.description =
+                  currentMethodSignatureParameterDescription.description.concat(getDescription(tail));
+              }
             }
-
           } else {
-            var text = "";
-
-            if (node instanceof TextNode n) {
-              text = n.text();
-            } else if (node instanceof Element n) {
-              text = n.wholeText();
-            }
-
-            text = text.replace(";", ";\n")
-                    .replace(":", ":\n");
-
-            currentMethodSignatureParameterDescription.description = currentMethodSignatureParameterDescription.description
-                    .concat(text);
+            currentMethodSignatureParameterDescription.description =
+              currentMethodSignatureParameterDescription.description.concat(getDescription(node));
           }
         }
       }
@@ -2074,18 +2081,15 @@ public class HtmlParser {
 
           if (node instanceof TextNode n && containsTypeMarker(n.text())) {
             isTypeSection = true;
-
             parameterTypeLine.startAtTypeMarker(n.text(), currentMethodSignatureParameterDescription.types);
-
           } else if (isTypeSection) {
-
-            if (node instanceof Element n && n.tag().equals(Tag.valueOf("br"))) {
-              parameterTypeLine.finish(currentMethodSignatureParameterDescription.types);
+            if (parameterTypeLine.append(node, currentMethodSignatureParameterDescription.types)) {
               isTypeSection = false;
-            } else {
-              parameterTypeLine.append(node, currentMethodSignatureParameterDescription.types);
+              for (Node tail : parameterTypeLine.takeTrailingNodes()) {
+                currentMethodSignatureParameterDescription.description =
+                  currentMethodSignatureParameterDescription.description.concat(getDescription(tail));
+              }
             }
-
           } else if (node.attr("class").equals("V8SH_chapter")) {
             isParameters = false;
           } else {
@@ -2105,6 +2109,18 @@ public class HtmlParser {
     seeAlso.flush(result.seeAlso);
 
     return result;
+  }
+
+  private static void appendReturnValueDescription(MethodDescription result, Node node) {
+    var text = "";
+    if (node instanceof TextNode n) {
+      text = n.text();
+    } else if (node instanceof Element n) {
+      text = n.wholeText();
+    }
+    if (!text.isBlank()) {
+      result.returnValueDescription = result.returnValueDescription.concat(text);
+    }
   }
 
   private String getDescription(Node node) {

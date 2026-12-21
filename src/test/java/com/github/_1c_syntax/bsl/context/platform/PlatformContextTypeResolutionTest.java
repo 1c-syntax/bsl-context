@@ -5,6 +5,7 @@ import com.github._1c_syntax.bsl.context.api.ContextKind;
 import com.github._1c_syntax.bsl.context.api.ContextName;
 import com.github._1c_syntax.bsl.context.platform.internal.PlatformContextStorage;
 import com.github._1c_syntax.bsl.context.platform.primitive.AnyRefType;
+import com.github._1c_syntax.bsl.context.platform.primitive.ArbitraryType;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -77,5 +78,56 @@ class PlatformContextTypeResolutionTest {
         new PlatformQueryContextProvider(provider, List.of(table), List.of());
 
         assertThat(tableField.types()).containsExactly(anyRef);
+    }
+
+    @Test
+    void resolvesArbitraryTypeByRussianAndEnglishNamesAndSkipsProseWithArbitraryPrefix() {
+        var arbitrary = new ArbitraryType();
+        var stringType = PlatformContextType.builder()
+            .name(new ContextName("Строка", "String"))
+            .methods(List.of())
+            .constructors(List.of())
+            .events(List.of())
+            .properties(List.of())
+            .build();
+
+        var ruParam = PlatformContextSignatureParameter.builder()
+            .name(new ContextName("Значение", "Value"))
+            .rawTypes(List.of("Произвольный"))
+            .build();
+        var enParam = PlatformContextSignatureParameter.builder()
+            .name(new ContextName("Value", ""))
+            .rawTypes(List.of("Arbitrary"))
+            .build();
+        var proseParam = PlatformContextSignatureParameter.builder()
+            .name(new ContextName("Порядок", "Order"))
+            .rawTypes(List.of("Строка", "произвольный порядок обхода"))
+            .build();
+        var signature = PlatformContextMethodSignature.builder()
+            .name(new ContextName("", ""))
+            .parameters(List.of(ruParam, enParam, proseParam))
+            .build();
+        var method = PlatformContextMethod.builder()
+            .name(new ContextName("Обработать", "Process"))
+            .rawReturnValues(List.of("Arbitrary"))
+            .signatures(List.of(signature))
+            .build();
+        var owner = PlatformContextType.builder()
+            .name(new ContextName("Владелец", "Owner"))
+            .methods(List.of(method))
+            .constructors(List.of())
+            .events(List.of())
+            .properties(List.of())
+            .build();
+
+        var contexts = new ArrayList<Context>(List.of(arbitrary, stringType, owner));
+        var provider = new PlatformContextProvider(new PlatformContextStorage(contexts));
+
+        assertThat(provider.getContextByName("Произвольный")).contains(arbitrary);
+        assertThat(provider.getContextByName("Arbitrary")).contains(arbitrary);
+        assertThat(ruParam.types()).containsExactly(arbitrary);
+        assertThat(enParam.types()).containsExactly(arbitrary);
+        assertThat(proseParam.types()).containsExactly(stringType);
+        assertThat(method.returnValues()).containsExactly(arbitrary);
     }
 }
