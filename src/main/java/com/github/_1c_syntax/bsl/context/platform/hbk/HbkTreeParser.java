@@ -48,15 +48,15 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 public class HbkTreeParser {
-    // visitPagesFromTree обходит дерево через parallelStream — Jsoup-parse
-    // тысяч HTML-страниц параллельно ускоряет полный парс HBK с ~3.3с до ~2.4с.
-    // Порядок добавления при этом недетерминирован, поэтому при коллизии
-    // имён (в HBK есть, например, два «ЭлементыФормы»: FormItems-коллекция и
-    // Controls-тип) PlatformContextStorage использует putIfAbsent (первый-
-    // побеждает): какой именно из двух окажется первым — недетерминированно,
-    // но мы не затираем уже проиндексированный контекст. Сам список —
-    // synchronizedList, иначе ArrayList.add под contention теряет элементы
-    // (между ensureCapacity и size++).
+    // Задачи обхода собираются последовательным DFS в порядке оглавления,
+    // строятся параллельно (Jsoup-parse тысяч HTML-страниц ускоряет полный
+    // парс HBK), но результаты распределяются по спискам последовательно в
+    // порядке задач. Поэтому порядок контекстов детерминирован и совпадает с
+    // оглавлением; при коллизии имён (например, два «ЭлементыФормы»:
+    // FormItems-коллекция и Controls-тип) PlatformContextStorage через
+    // putIfAbsent (первый-побеждает) стабильно выбирает первый по оглавлению.
+    // Сам список — synchronizedList: сохраняем потокобезопасность прямых
+    // вызовов публичных visitor-методов.
     private final List<Context> contexts = Collections.synchronizedList(new ArrayList<>());
     /**
      * Таблицы языка запросов — отдельный список: внутри текста запроса
@@ -71,13 +71,24 @@ public class HbkTreeParser {
      */
     private final Map<String, Integer> nodesPerPage = new HashMap<>();
     private final HtmlParser htmlParser;
+    private final TaskBuiltHook taskBuiltHook;
+
+    /**
+     * Package-private тестовый seam: вызывается воркером сразу после
+     * построения результата задачи (в штатном пути — до публикации).
+     * Публичного API не добавляет.
+     */
+    @FunctionalInterface
+    interface TaskBuiltHook {
+        void onTaskBuilt(String htmlPath);
+    }
 
     /**
      * Создаёт обходчик на распакованном каталоге страниц. Использовать
      * там, где FileStorage уже распакован (тесты).
      */
     public HbkTreeParser(Path pagesPath) {
-        this(new HtmlParser(pagesPath));
+        this(new HtmlParser(pagesPath), null);
     }
 
     /**
@@ -86,11 +97,16 @@ public class HbkTreeParser {
      * тысяч мелких файлов на файловую систему.
      */
     public HbkTreeParser(PageSource pageSource) {
-        this(new HtmlParser(pageSource));
+        this(new HtmlParser(pageSource), null);
     }
 
-    private HbkTreeParser(HtmlParser htmlParser) {
+    HbkTreeParser(PageSource pageSource, TaskBuiltHook taskBuiltHook) {
+        this(new HtmlParser(pageSource), taskBuiltHook);
+    }
+
+    private HbkTreeParser(HtmlParser htmlParser, TaskBuiltHook taskBuiltHook) {
         this.htmlParser = htmlParser;
+        this.taskBuiltHook = taskBuiltHook;
     }
 
     public List<Context> parse(TableOfContent tree) {
@@ -166,42 +182,121 @@ public class HbkTreeParser {
         }
     }
 
+    /**
+     * Обходит дерево страниц. Сначала последовательный DFS собирает задачи
+     * в порядке оглавления (рубрики без страницы и каталоги при этом
+     * раскрываются, а их члены не становятся отдельными задачами), затем
+     * задачи строятся параллельно без общих записей и результаты
+     * распределяются по спискам последовательно в порядке оглавления.
+     * <p>
+     * Если подкласс переопределил публичные visitor-методы
+     * ({@link #visitGlobalContextPage(Page)} или {@link #visitTypePage(Page)}),
+     * используется совместимый последовательный путь с их вызовом: так
+     * переопределения продолжают работать, а параллельные построители не
+     * пишут в общие списки. В этом пути вызовы visitor строго
+     * последовательны, в порядке оглавления, в одном потоке — параллельные
+     * callback'и не обещаются.
+     */
     public void visitPagesFromTree(List<Page> pages) {
-        visitPagesFromTree(pages, null);
+        var tasks = new ArrayList<PageTask>();
+        collectTasks(pages, null, tasks);
+
+        if (hasOverriddenVisitors()) {
+            for (var task : tasks) {
+                visitTaskSequentially(task);
+            }
+            return;
+        }
+
+        var results = tasks.parallelStream()
+            .map(this::buildTask)
+            .toList();
+        for (var result : results) {
+            if (result.context() != null) {
+                contexts.add(result.context());
+            }
+            if (result.queryTable() != null) {
+                queryTables.add(result.queryTable());
+            }
+        }
     }
 
     /**
-     * @param correspondence признак корреспонденции, унаследованный от рубрики
-     *                       выше по дереву; {@code null} — рубрики регистра
-     *                       бухгалтерии над этими страницами не было.
+     * Последовательный DFS по оглавлению. Рубрика без страницы («Таблицы
+     * запросов») сама контекста не даёт, но её поддерево обходится; каталог
+     * тоже раскрывается. Члены страниц (дети global/query/enum/type) —
+     * не самостоятельные задачи. Признак корреспонденции наследуется от
+     * ближайшей рубрики с ненулевым значением (трёхзначный: true/false/null).
      */
-    private void visitPagesFromTree(List<Page> pages, Boolean correspondence) {
+    private void collectTasks(List<Page> pages, Boolean correspondence, List<PageTask> tasks) {
+        for (var page : pages) {
+            if (page.htmlPath().isEmpty()) {
+                var own = correspondenceOf(page);
+                collectTasks(page.children(), own == null ? correspondence : own, tasks);
+            } else if (isGlobalContextPage(page)) {
+                tasks.add(new PageTask(page, PageKind.GLOBAL, correspondence));
+            } else if (isCatalogPage(page)) {
+                collectTasks(page.children(), correspondence, tasks);
+            } else if (isQueryTablePage(page)) {
+                tasks.add(new PageTask(page, PageKind.QUERY_TABLE, correspondence));
+            } else if (isEnumPage(page)) {
+                tasks.add(new PageTask(page, PageKind.ENUM, correspondence));
+            } else {
+                tasks.add(new PageTask(page, PageKind.TYPE, correspondence));
+            }
+        }
+    }
 
-        pages.parallelStream()
-            .forEach(page -> {
-                // Рубрика без собственной страницы («Таблицы запросов») — сама
-                // контекста не даёт, но её поддерево нужно обойти: раньше такие
-                // узлы отбрасывались вместе с потомками, и ветка tables/
-                // (таблицы языка запросов) в модель не попадала вовсе.
-                if (page.htmlPath().isEmpty()) {
-                    var own = correspondenceOf(page);
-                    visitPagesFromTree(page.children(), own == null ? correspondence : own);
-                } else if (isGlobalContextPage(page)) {
-                    visitGlobalContextPage(page);
-                } else if (isCatalogPage(page)) {
-                    visitPagesFromTree(page.children(), correspondence);
-                } else if (isQueryTablePage(page)) {
-                    visitQueryTablePage(page, correspondence);
-                } else if (isEnumPage(page)) {
-                    visitEnumPage(page);
-                } else {
-                    visitTypePage(page);
-                }
-            });
+    private enum PageKind {
+        GLOBAL, QUERY_TABLE, ENUM, TYPE
+    }
 
+    private record PageTask(Page page, PageKind kind, Boolean correspondence) {
+    }
+
+    private record TaskResult(Context context, ContextQueryTable queryTable) {
+    }
+
+    private TaskResult buildTask(PageTask task) {
+        var result = switch (task.kind()) {
+            case GLOBAL -> new TaskResult(buildGlobalContextPage(task.page()), null);
+            case QUERY_TABLE -> new TaskResult(null, buildQueryTablePage(task.page(), task.correspondence()));
+            case ENUM -> new TaskResult(buildEnumPage(task.page()), null);
+            case TYPE -> new TaskResult(buildTypePage(task.page()), null);
+        };
+        if (taskBuiltHook != null) {
+            taskBuiltHook.onTaskBuilt(PageSource.normalize(task.page().htmlPath()));
+        }
+        return result;
+    }
+
+    private void visitTaskSequentially(PageTask task) {
+        switch (task.kind()) {
+            case GLOBAL -> visitGlobalContextPage(task.page());
+            case QUERY_TABLE -> visitQueryTablePage(task.page(), task.correspondence());
+            case ENUM -> visitEnumPage(task.page());
+            case TYPE -> visitTypePage(task.page());
+        }
+    }
+
+    private boolean hasOverriddenVisitors() {
+        return isOverridden("visitGlobalContextPage", Page.class)
+            || isOverridden("visitTypePage", Page.class);
+    }
+
+    private boolean isOverridden(String methodName, Class<?> parameterType) {
+        try {
+            return getClass().getMethod(methodName, parameterType).getDeclaringClass() != HbkTreeParser.class;
+        } catch (NoSuchMethodException e) {
+            return false;
+        }
     }
 
     public void visitGlobalContextPage(Page page) {
+        contexts.add(buildGlobalContextPage(page));
+    }
+
+    private PlatformGlobalContext buildGlobalContextPage(Page page) {
         List<ContextProperty> properties = Collections.emptyList();
         List<ContextMethod> methods = new ArrayList<>();
         List<ContextEvent> externalConnectionModuleEvents = Collections.emptyList();
@@ -227,21 +322,23 @@ public class HbkTreeParser {
 
         var pageInfo = htmlParser.parseGlobalContextPage(page);
 
-        contexts.add(
-            PlatformGlobalContext.builder()
-                .properties(properties)
-                .methods(methods)
-                .applicationEvents(applicationEvents)
-                .ordinaryApplicationEvents(ordinaryApplicationEvents)
-                .sessionModuleEvents(sessionModuleEvents)
-                .externalConnectionModuleEvents(externalConnectionModuleEvents)
-                .sinceVersion(pageInfo.getSinceVersion())
-                .deprecatedSinceVersion(pageInfo.getDeprecatedSinceVersion())
-                .build()
-        );
+        return PlatformGlobalContext.builder()
+            .properties(properties)
+            .methods(methods)
+            .applicationEvents(applicationEvents)
+            .ordinaryApplicationEvents(ordinaryApplicationEvents)
+            .sessionModuleEvents(sessionModuleEvents)
+            .externalConnectionModuleEvents(externalConnectionModuleEvents)
+            .sinceVersion(pageInfo.getSinceVersion())
+            .deprecatedSinceVersion(pageInfo.getDeprecatedSinceVersion())
+            .build();
     }
 
     public void visitTypePage(Page page) {
+        contexts.add(buildTypePage(page));
+    }
+
+    private Context buildTypePage(Page page) {
 
         List<ContextProperty> properties = Collections.emptyList();
         List<ContextMethod> methods = Collections.emptyList();
@@ -281,7 +378,7 @@ public class HbkTreeParser {
         // страница с секцией «Параметры формы:» блока «Элементы коллекции:»
         // не имеет, так что на коллекциях список параметров всегда пуст.
         if (!collection.isEmpty()) {
-            contexts.add(PlatformContextCollection.builder()
+            return PlatformContextCollection.builder()
                 .name(name)
                 .methods(methods)
                 .properties(properties)
@@ -301,26 +398,25 @@ public class HbkTreeParser {
                 .forEachDescription(collection.forEachDescription())
                 .supportsIndexAccess(collection.supportsIndexAccess())
                 .indexAccessDescription(collection.indexAccessDescription())
-                .build());
-        } else {
-            contexts.add(PlatformContextType.builder()
-                .name(name)
-                .methods(methods)
-                .properties(properties)
-                .events(events)
-                .constructors(constructors)
-                .formParameters(formParameters)
-                .description(pageInfo.getDescription())
-                .notes(pageInfo.getNotes())
-                .availabilities(mapAvailabilities(pageInfo.getAvailabilities()))
-                .sinceVersion(pageInfo.getSinceVersion())
-                .deprecatedSinceVersion(pageInfo.getDeprecatedSinceVersion())
-                .examples(List.copyOf(pageInfo.getExamples()))
-                .seeAlso(List.copyOf(pageInfo.getSeeAlso()))
-                .recommendedReplacements(List.copyOf(pageInfo.getRecommendedReplacements()))
-                .pagePath(PageSource.normalize(page.htmlPath()))
-                .build());
+                .build();
         }
+        return PlatformContextType.builder()
+            .name(name)
+            .methods(methods)
+            .properties(properties)
+            .events(events)
+            .constructors(constructors)
+            .formParameters(formParameters)
+            .description(pageInfo.getDescription())
+            .notes(pageInfo.getNotes())
+            .availabilities(mapAvailabilities(pageInfo.getAvailabilities()))
+            .sinceVersion(pageInfo.getSinceVersion())
+            .deprecatedSinceVersion(pageInfo.getDeprecatedSinceVersion())
+            .examples(List.copyOf(pageInfo.getExamples()))
+            .seeAlso(List.copyOf(pageInfo.getSeeAlso()))
+            .recommendedReplacements(List.copyOf(pageInfo.getRecommendedReplacements()))
+            .pagePath(PageSource.normalize(page.htmlPath()))
+            .build();
     }
 
     /**
@@ -415,6 +511,10 @@ public class HbkTreeParser {
      *                       бухгалтерии.
      */
     private void visitQueryTablePage(Page page, Boolean correspondence) {
+        queryTables.add(buildQueryTablePage(page, correspondence));
+    }
+
+    private ContextQueryTable buildQueryTablePage(Page page, Boolean correspondence) {
         var pageInfo = htmlParser.parseQueryTablePage(page);
         List<ContextQueryTableField> fields = Collections.emptyList();
         List<ContextQueryTableParameter> parameters = Collections.emptyList();
@@ -430,7 +530,7 @@ public class HbkTreeParser {
             }
         }
 
-        queryTables.add(PlatformQueryTable.builder()
+        return PlatformQueryTable.builder()
             .name(contextName(page, pageInfo.getPageTitleRu(), pageInfo.getPageTitleEn()))
             .fields(fields)
             .parameters(parameters)
@@ -439,7 +539,7 @@ public class HbkTreeParser {
             .description(pageInfo.getDescription())
             .examples(List.copyOf(pageInfo.getExamples()))
             .pagePath(PageSource.normalize(page.htmlPath()))
-            .build());
+            .build();
     }
 
     private List<ContextQueryTableField> getQueryTableFields(Page rubric) {
@@ -484,6 +584,10 @@ public class HbkTreeParser {
     }
 
     private void visitEnumPage(Page page) {
+        contexts.add(buildEnumPage(page));
+    }
+
+    private Context buildEnumPage(Page page) {
         var properties = getEnumValuesFromPage(page);
         var pageDesc = htmlParser.parseEnumPage(page);
         var rawValueType = pageDesc.getValueType();
@@ -507,7 +611,7 @@ public class HbkTreeParser {
         if (valueType != null) {
             builder.valueType(valueType);
         }
-        contexts.add(builder.build());
+        return builder.build();
     }
 
     private List<ContextEnumValue> getEnumValuesFromPage(Page page) {
