@@ -257,8 +257,10 @@ class HbkTreeParserTest {
         var tree = toc(
             chunk(1, 0, "Альфа", "Alpha", "A.html"),
             chunk(2, 0, "Бета", "Beta", "B.html"));
+        // Полный заголовок страницы отличается от сокращённого имени в TOC:
+        // в обоих проходах имя должно браться со страницы, а не из TOC.
         var source = new PageSource.InMemory(Map.of(
-            normalizeKey("A.html"), bytes(typeHtml("Альфа", "Alpha")),
+            normalizeKey("A.html"), bytes(typeHtml("Альфа полное", "Alpha full")),
             normalizeKey("B.html"), bytes(typeHtml("Бета", "Beta"))));
         var extra = PlatformContextType.builder()
             .name(new ContextName("Экстра", "Extra"))
@@ -275,7 +277,7 @@ class HbkTreeParserTest {
         assertThat(first.get(firstExtraIndex)).isSameAs(extra);
         assertThat(first.subList(firstExtraIndex + 1, first.size()))
             .extracting(c -> c.name().getName())
-            .containsExactly("Альфа", "Бета");
+            .containsExactly("Альфа полное", "Бета");
         var firstBlock = List.copyOf(first);
 
         var second = parser.parse(tree, List.of(extra));
@@ -287,7 +289,7 @@ class HbkTreeParserTest {
         assertThat(second.get(secondExtraIndex)).isSameAs(extra);
         assertThat(second.subList(secondExtraIndex + 1, second.size()))
             .extracting(c -> c.name().getName())
-            .containsExactly("Альфа", "Бета");
+            .containsExactly("Альфа полное", "Бета");
     }
 
     // --- прямые вызовы visitor-методов и совместимость override ---

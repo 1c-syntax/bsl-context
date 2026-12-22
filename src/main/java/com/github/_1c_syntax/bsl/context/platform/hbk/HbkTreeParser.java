@@ -136,6 +136,9 @@ public class HbkTreeParser {
         var pageIndex = new HashMap<String, DoubleLanguageString>();
         indexPages(tree.getPages(), pageIndex);
         htmlParser.setPageIndex(pageIndex);
+        // Повторный parse на том же экземпляре не должен удваивать счётчики
+        // узлов: иначе одиночная страница выглядит общей и теряет заголовок.
+        nodesPerPage.clear();
         countNodes(tree.getPages(), nodesPerPage);
 
         visitPagesFromTree(tree.getPages());
