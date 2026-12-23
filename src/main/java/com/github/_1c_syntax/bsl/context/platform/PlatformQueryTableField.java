@@ -58,6 +58,14 @@ public class PlatformQueryTableField implements ContextQueryTableField {
         return descriptionEn == null ? "" : descriptionEn;
     }
 
+    String rawDescriptionEn() {
+        return descriptionEn;
+    }
+
+    List<String> rawTypes() {
+        return rawTypes;
+    }
+
     @Override
     public List<Context> types() {
         return List.copyOf(types);

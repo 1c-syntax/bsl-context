@@ -41,6 +41,10 @@ public class PlatformQueryParameter implements ContextQueryParameter {
         return descriptionEn == null ? "" : descriptionEn;
     }
 
+    String rawDescriptionEn() {
+        return descriptionEn;
+    }
+
     @Override
     public List<String> types() {
         return List.copyOf(types);

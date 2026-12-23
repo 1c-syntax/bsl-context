@@ -166,6 +166,10 @@ public class PlatformContextCollection implements ContextCollection {
         return name.toString();
     }
 
+    List<String> rawCollectionElementTypes() {
+        return rawCollectionElementTypes;
+    }
+
     /** Адаптер привязки имён типов-элементов через переданную карту. */
     protected void processRawTypes(Map<String, Context> typeIndex) {
         rawCollectionElementTypes = TypeBindingIndex.bind(rawCollectionElementTypes, collectionElementTypes, typeIndex);
