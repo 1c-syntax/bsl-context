@@ -64,6 +64,10 @@ public class PlatformContextSignatureParameter implements ContextSignatureParame
     return variadic;
   }
 
+  List<String> rawTypes() {
+    return rawTypes;
+  }
+
   protected void processRawTypes(Map<String, Context> typeIndex) {
     rawTypes = TypeBindingIndex.bind(rawTypes, types, typeIndex);
   }

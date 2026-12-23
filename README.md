@@ -268,6 +268,89 @@ en-тексты) и `shlang_ru.hbk` + `shlang_root.hbk` (примитивы и �
 grabber.parseBilingual(enHbkFile);
 ```
 
+### Локальный кэш: снимок до связывания (prelink)
+
+Снимок поддерживает автоматический набор HBK, как у `parse()`, но не явный
+en-файл из `parseBilingual(enHbkFile)`. `snapshotFingerprint()` вычисляет
+ключ по составу и полному содержимому фактически выбранных HBK. Состав и
+содержимое должны оставаться стабильными при вычислении ключа и разборе:
+изменение с возвратом к исходному состоянию (ABA) может остаться незамеченным.
+
+`readSnapshot(in, key)` не читает и не распаковывает HBK. Актуальный ключ
+передаёт вызывающий код, а не сам снимок. При отказе `readSnapshot()` прежняя
+пара провайдеров сохраняется: считайте это промахом кэша и разбирайте HBK.
+Храните снимки только в доверенном локальном кэше: CRC проверяет целостность,
+но не подлинность. Формат может измениться; несовместимый снимок пересоздаётся.
+
+Если `parseAndWriteSnapshot(out, key)` вернул непустой `Optional<IOException>`,
+запись не удалась, но оба провайдера готовы — повторно вызывать `parse()` не
+нужно. Оба потока закрывает вызывающий код. При любой ошибке, включая ошибку
+`close()`, отбросьте выход. Каталог кэша и атомарная замена — ответственность
+приложения: пишите во временный файл в том же каталоге и публикуйте его только
+после успешной записи и закрытия потока. Если атомарная замена недоступна,
+не заменяйте её обычной перезаписью.
+
+```java
+import com.github._1c_syntax.bsl.context.PlatformContextGrabber;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+
+class SnapshotExample {
+    // cacheDir — заранее созданный доверенный каталог приложения.
+    static PlatformContextGrabber load(Path hbkFile, Path cacheDir) throws IOException {
+        var grabber = PlatformContextGrabber.fromHbk(hbkFile);
+        var key = grabber.snapshotFingerprint();
+        var snapshot = cacheDir.resolve(key + ".snap");
+        boolean ready = false;
+        try (var in = Files.newInputStream(snapshot)) {
+            grabber.readSnapshot(in, key);
+            ready = true;
+        } catch (IOException e) {
+            // Если чтение удалось, ошибка закрытия входа не отменяет готовые провайдеры.
+        }
+        if (ready) {
+            return grabber;
+        }
+
+        Path staged = null;
+        boolean buildStarted = false;
+        try {
+            staged = Files.createTempFile(cacheDir, "context-", ".tmp");
+            try (var out = Files.newOutputStream(staged)) {
+                buildStarted = true;
+                var writeError = grabber.parseAndWriteSnapshot(out, key);
+                ready = true;
+                if (writeError.isPresent()) {
+                    System.err.println("Снимок не записан: " + writeError.get());
+                    return grabber;
+                }
+            }
+            Files.move(staged, snapshot, StandardCopyOption.ATOMIC_MOVE);
+            staged = null;
+        } catch (IOException e) {
+            if (buildStarted && !ready) {
+                throw e; // Ошибка HBK или связывания, а не просто записи в кэш.
+            }
+            System.err.println("Кэш не обновлён: " + e);
+        } finally {
+            if (staged != null) {
+                try {
+                    Files.deleteIfExists(staged);
+                } catch (IOException e) {
+                    System.err.println("Не удалён временный файл: " + e);
+                }
+            }
+        }
+        if (!ready) {
+            grabber.parse(); // Не удалось открыть выход; разбор ещё не начинался.
+        }
+        return grabber;
+    }
+}
+```
+
 ---
 
 ## Архитектура

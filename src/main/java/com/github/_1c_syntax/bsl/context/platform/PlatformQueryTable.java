@@ -89,6 +89,10 @@ public class PlatformQueryTable implements ContextQueryTable {
         return descriptionEn == null ? "" : descriptionEn;
     }
 
+    String rawDescriptionEn() {
+        return descriptionEn;
+    }
+
     @Override
     public List<String> examples() {
         return List.copyOf(examples);
@@ -102,6 +106,10 @@ public class PlatformQueryTable implements ContextQueryTable {
     @Override
     public List<String> examplesEn() {
         return examplesEn == null ? List.of() : List.copyOf(examplesEn);
+    }
+
+    List<String> rawExamplesEn() {
+        return examplesEn;
     }
 
     /** Путь исходной страницы в HBK. */

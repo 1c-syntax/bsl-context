@@ -112,6 +112,10 @@ public class PlatformContextMethod implements ContextMethod {
         return name.toString();
     }
 
+    List<String> rawReturnValues() {
+        return rawReturnValues;
+    }
+
     protected void processRawTypes(Map<String, Context> typeIndex) {
         rawReturnValues = TypeBindingIndex.bind(rawReturnValues, returnValues, typeIndex);
         for (var sig : signatures) {

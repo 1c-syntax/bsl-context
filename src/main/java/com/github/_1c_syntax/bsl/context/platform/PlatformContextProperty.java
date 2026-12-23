@@ -100,6 +100,14 @@ public class PlatformContextProperty implements ContextProperty {
         return name.toString();
     }
 
+    List<String> rawTypes() {
+        return rawTypes;
+    }
+
+    List<String> rawCollectionElementTypes() {
+        return rawCollectionElementTypes;
+    }
+
     protected void processRawTypes(Map<String, Context> typeIndex) {
         rawTypes = TypeBindingIndex.bind(rawTypes, types, typeIndex);
         rawCollectionElementTypes = TypeBindingIndex.bind(rawCollectionElementTypes, collectionElementTypes, typeIndex);

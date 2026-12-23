@@ -80,6 +80,10 @@ public class PlatformContextFormParameter implements ContextFormParameter {
         return name.toString();
     }
 
+    List<String> rawTypes() {
+        return rawTypes;
+    }
+
     /** Адаптер привязки имён типов через переданную карту. */
     protected void processRawTypes(Map<String, Context> typeIndex) {
         rawTypes = TypeBindingIndex.bind(rawTypes, types, typeIndex);
