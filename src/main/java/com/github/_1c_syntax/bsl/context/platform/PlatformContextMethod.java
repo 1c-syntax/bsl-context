@@ -35,7 +35,7 @@ public class PlatformContextMethod implements ContextMethod {
     @Builder.Default
     private final boolean async = false;
 
-    private final List<String> rawReturnValues;
+    private List<String> rawReturnValues;
 
     @Override
     public ContextName name() {
@@ -113,14 +113,16 @@ public class PlatformContextMethod implements ContextMethod {
     }
 
     protected void processRawTypes(Map<String, Context> typeIndex) {
-        for (var raw : rawReturnValues) {
-            var resolved = typeIndex.get(raw);
-            if (resolved != null) {
-                returnValues.add(resolved);
-            }
-        }
+        rawReturnValues = TypeBindingIndex.bind(rawReturnValues, returnValues, typeIndex);
         for (var sig : signatures) {
             ((PlatformContextMethodSignature) sig).processRawTypes(typeIndex);
+        }
+    }
+
+    void bindRawTypes(TypeBindingIndex typeIndex) {
+        rawReturnValues = typeIndex.bind(rawReturnValues, returnValues);
+        for (var sig : signatures) {
+            ((PlatformContextMethodSignature) sig).bindRawTypes(typeIndex);
         }
     }
 

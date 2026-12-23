@@ -1,13 +1,11 @@
 package com.github._1c_syntax.bsl.context.platform;
 
 import com.github._1c_syntax.bsl.context.api.Context;
-import com.github._1c_syntax.bsl.context.api.ContextEnum;
 import com.github._1c_syntax.bsl.context.api.ContextProvider;
 import com.github._1c_syntax.bsl.context.api.ContextType;
 import com.github._1c_syntax.bsl.context.platform.internal.PlatformContextStorage;
 
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,10 +35,7 @@ public class PlatformContextProvider implements ContextProvider {
         this.storage = storage;
 
         var contexts = getContexts();
-        // Индекс «ru-имя → Context» для O(1)-резолва сырых типов вместо
-        // линейного поиска по всем контекстам на каждое имя.
-        // Только ContextType / ContextEnum — другие как тип не появляются.
-        var typeIndex = buildTypeIndex(contexts);
+        var typeIndex = new TypeBindingIndex(contexts);
 
         // Достраиваем en-сторону valueType у enum-«библиотек»: HBK-парсер видит
         // маркер на ru-странице («Значения этого набора имеют тип X.»), но имя
@@ -48,7 +43,7 @@ public class PlatformContextProvider implements ContextProvider {
         contexts.stream()
             .filter(c -> c instanceof PlatformContextEnum)
             .map(c -> (PlatformContextEnum) c)
-            .forEach(e -> e.bindBilingualValueType(typeIndex));
+            .forEach(e -> e.bindBilingualValueType(typeIndex.firstByName()));
 
         contexts.stream()
                 .parallel()
@@ -76,17 +71,17 @@ public class PlatformContextProvider implements ContextProvider {
             .flatMap(Function.identity())
                 .forEach(context -> {
                     if (context instanceof PlatformContextProperty c) {
-                        c.processRawTypes(typeIndex);
+                        c.bindRawTypes(typeIndex);
                     } else if (context instanceof PlatformContextMethod c) {
-                        c.processRawTypes(typeIndex);
+                        c.bindRawTypes(typeIndex);
                     } else if (context instanceof PlatformContextEvent c) {
-                        c.processRawTypes(typeIndex);
+                        c.bindRawTypes(typeIndex);
                     } else if (context instanceof PlatformContextConstructor c) {
-                        c.processRawTypes(typeIndex);
+                        c.bindRawTypes(typeIndex);
                     } else if (context instanceof PlatformContextCollection c) {
-                        c.processRawTypes(typeIndex);
+                        c.bindRawTypes(typeIndex);
                     } else if (context instanceof PlatformContextFormParameter c) {
-                        c.processRawTypes(typeIndex);
+                        c.bindRawTypes(typeIndex);
                     }
                 });
 
@@ -102,24 +97,13 @@ public class PlatformContextProvider implements ContextProvider {
                 .flatMap(Collection::stream)
                 .forEach(o -> {
                   if (o instanceof PlatformContextProperty c) {
-                    c.processRawTypes(typeIndex);
+                    c.bindRawTypes(typeIndex);
                   } else if (o instanceof PlatformContextMethod c) {
-                    c.processRawTypes(typeIndex);
+                    c.bindRawTypes(typeIndex);
                   } else if (o instanceof PlatformContextEvent c) {
-                    c.processRawTypes(typeIndex);
+                    c.bindRawTypes(typeIndex);
                   }
                 });
-    }
-
-    private static Map<String, Context> buildTypeIndex(List<Context> contexts) {
-        var map = new HashMap<String, Context>(contexts.size() * 2);
-        for (Context c : contexts) {
-            if (c instanceof ContextType || c instanceof ContextEnum) {
-                map.putIfAbsent(c.name().getName(), c);
-                map.putIfAbsent(c.name().getAlias(), c);
-            }
-        }
-        return map;
     }
 
     @Override

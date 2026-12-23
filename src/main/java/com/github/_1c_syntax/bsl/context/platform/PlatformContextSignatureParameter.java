@@ -25,7 +25,7 @@ public class PlatformContextSignatureParameter implements ContextSignatureParame
   @Builder.Default
   private final boolean variadic = false;
 
-  private final List<String> rawTypes;
+  private List<String> rawTypes;
 
   @Override
   public ContextName name() {
@@ -65,12 +65,11 @@ public class PlatformContextSignatureParameter implements ContextSignatureParame
   }
 
   protected void processRawTypes(Map<String, Context> typeIndex) {
-    for (var raw : rawTypes) {
-      var resolved = typeIndex.get(raw);
-      if (resolved != null) {
-        types.add(resolved);
-      }
-    }
+    rawTypes = TypeBindingIndex.bind(rawTypes, types, typeIndex);
+  }
+
+  void bindRawTypes(TypeBindingIndex typeIndex) {
+    rawTypes = typeIndex.bind(rawTypes, types);
   }
 
 }
